@@ -1,0 +1,10 @@
+bin/
+dist/
+*.test
+*.out
+coverage.txt
+.env
+*.exe
+icloud-test
+.DS_Store
+.claude/

@@ -1,0 +1,18 @@
+services:
+  dev:
+    build:
+      context: .
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    working_dir: /work
+    init: true
+    command: ["sleep", "infinity"]
+    volumes:
+      - .:/work
+      - go-build-cache:/cache/go-build
+      - go-mod-cache:/cache/gomod
+    environment:
+      - ICLOUD_ACCOUNT
+
+volumes:
+  go-build-cache:
+  go-mod-cache:

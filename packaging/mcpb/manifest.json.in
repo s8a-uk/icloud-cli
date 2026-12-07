@@ -1,0 +1,37 @@
+{
+  "manifest_version": "0.3",
+  "name": "icloud-cli",
+  "display_name": "iCloud (icloud-cli, unofficial)",
+  "version": "@VERSION@",
+  "description": "Read-only access to iCloud Drive, Photos, Calendar, Contacts, Reminders, Notes and Find My. Unofficial; not affiliated with Apple.",
+  "author": {
+    "name": "s8a-uk",
+    "url": "https://github.com/s8a-uk"
+  },
+  "homepage": "https://github.com/s8a-uk/icloud-cli",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/s8a-uk/icloud-cli"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/@BIN@",
+    "mcp_config": {
+      "command": "${__dirname}/server/@BIN@",
+      "args": ["mcp", "--account", "${user_config.account}", "--auth-web"],
+      "env": {}
+    }
+  },
+  "user_config": {
+    "account": {
+      "type": "string",
+      "title": "Apple ID",
+      "description": "The Apple ID to use. Sign in later by opening the one-time http://127.0.0.1: link that the icloud_auth_start tool returns; the password is never stored here.",
+      "required": true
+    }
+  },
+  "compatibility": {
+    "platforms": ["@PLATFORM@"]
+  }
+}

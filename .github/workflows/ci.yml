@@ -1,0 +1,61 @@
+name: ci
+
+# Runs on pushes to main and on pull requests (pushes to other branches and tags are covered by
+# their pull requests). The Linux job runs everything in the dev container, as in local development;
+# the native job checks the platforms the container cannot run (macOS, Windows).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Actions are pinned to commits (a tag can be moved); the comment names the release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # gofmt, go vet, staticcheck, go test -race, deps-check, smoke test, and the release archives.
+      - run: make check smoke dist
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Go version of the Dockerfile, so a Dependabot update of the image updates both.
+      - id: go
+        shell: bash
+        run: |
+          v=$(sed -n 's/^FROM golang:\([0-9][0-9.]*\)@.*/\1/p' Dockerfile)
+          test -n "$v" || { echo "no Go version in Dockerfile" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Build and smoke test
+        shell: bash
+        run: |
+          go build -trimpath -buildvcs=false -o icloud-test ./cmd/icloud
+          ./icloud-test version
+          ./icloud-test schema >/dev/null
