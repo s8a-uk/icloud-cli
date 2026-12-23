@@ -104,6 +104,7 @@ func (rt *Runtime) resolveService(inv *cli.Invocation) (*service.App, string, er
 		Timeout:       timeout,
 		Endpoints:     rt.Endpoints,
 		Now:           rt.now,
+		Stderr:        rt.Stderr,
 	})
 	return svc, account, nil
 }
