@@ -58,6 +58,7 @@ func (a *App) AuthStatus(ctx context.Context, account string, checkOnline bool) 
 			"account":                   account,
 			"authenticated":             authenticated,
 			"validated_online":          validatedOnline,
+			"requires_2fa":              !jar.SigninTrustStatus().Present, // the next sign-in, not the current session
 			"trust_token_sha256_prefix": data.TrustTokenPrefix12(),
 			"cookies": map[string]any{
 				"des_signin_trust": cookieInfo(jar.SigninTrustStatus()),

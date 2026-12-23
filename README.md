@@ -18,6 +18,7 @@ Designed for humans, unattended scripts (cron / systemd timers), and AI agents.
 - **Proactive trust token renewal (`icloud auth renew`)**:
   - Tracks both the 30-day `DES…` signin-trust cookie (`idmsa.apple.com`) and the 90-day `X-APPLE-WEBAUTH-HSA-TRUST` cookie (`icloud.com`).
   - Renews via `/2sv/trust` + `/accountLogin` automatically when `min(DES, HSA-TRUST)` falls within `--within` (default `14d`).
+  - Apple often extends only HSA-TRUST. If the deadline does not move, or `DES…` is gone, `renew` exits with `4` (`trust_not_extended` / `signin_trust_missing`): run `icloud auth login --force` (2FA).
   - Never auto-sends 2FA codes in non-interactive runs, never wipes cached sessions on Apple 5xx / network errors, and detects early revocation (`session_revoked_before_expiry`).
 - **Careful credential & session storage**:
   - Session and cookie files (`$XDG_STATE_HOME/icloud-cli/`) are plain JSON that contain long-lived trust tokens: treat them like a password.
