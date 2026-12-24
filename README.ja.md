@@ -17,6 +17,7 @@ Go 標準ライブラリのみ（**完全ゼロ依存**）で実装した Apple 
 - **信頼トークンの先行更新（`icloud auth renew`）**:
   - 30 日で自動延長されない `DES…` Cookie（`idmsa.apple.com`）と 90 日の `X-APPLE-WEBAUTH-HSA-TRUST` Cookie（`icloud.com`）の**早い方**を `trust_deadline` として監視します。
   - 残りが `--within`（デフォルト `14d`）を切ったら `/2sv/trust` + `/accountLogin` で信頼セッションを更新します。
+  - Apple は HSA-TRUST しか延ばさないことがあります。期限が延びないとき（`trust_not_extended`）と `DES…` がないとき（`signin_trust_missing`）は終了コード `4` を返すので、`icloud auth login --force`（2FA あり）を実行してください。
   - 非対話実行時に 2FA コードを勝手に自動送信しません。Apple の 5xx や一時ネットワーク障害で保存済みセッションを破棄せず、期限前拒否（`session_revoked_before_expiry`）も判別します。
 - **慎重な保存設計**:
   - セッションと Cookie のファイル（`$XDG_STATE_HOME/icloud-cli/`）は、長期間有効な信頼トークンを含む平文の JSON です。パスワードと同じように扱ってください。

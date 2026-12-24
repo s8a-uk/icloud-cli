@@ -272,7 +272,7 @@ func newAuthStatusCommand() *cli.Command {
 		Flags: []cli.Flag{
 			{Name: "check", Type: cli.FlagBool, Description: "Also validate session online via Apple /validate"},
 		},
-		Fields: []string{"account", "authenticated", "validated_online", "trust_deadline", "trust_deadline_source", "trust_remaining_seconds", "trust_token_sha256_prefix"},
+		Fields: []string{"account", "authenticated", "validated_online", "requires_2fa", "trust_deadline", "trust_deadline_source", "trust_remaining_seconds", "trust_token_sha256_prefix"},
 		Run: func(ctx context.Context, inv *cli.Invocation) (*output.Result, error) {
 			svc, account, err := getRuntime(inv).resolveService(inv)
 			if err != nil {
@@ -351,14 +351,16 @@ func newAuthRenewCommand() *cli.Command {
 							return apperr.Auth("two_factor_required", "renewal requires 2FA; run 'icloud auth login --force'", 409)
 						}
 						renewRes, err = client.Renew(ctx, renewOpts)
-						if err != nil {
-							return err
-						}
-					} else {
-						return err
 					}
 				}
-				if err := store.Save(data, jar); err != nil {
+				// trust_not_extended still refreshed the session (HSA-TRUST, tokens), so keep it.
+				if err != nil && apperr.As(err).Code != "trust_not_extended" {
+					return err
+				}
+				if saveErr := store.Save(data, jar); saveErr != nil {
+					return saveErr
+				}
+				if err != nil {
 					return err
 				}
 				res = renewRes

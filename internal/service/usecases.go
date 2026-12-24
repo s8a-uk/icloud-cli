@@ -58,6 +58,7 @@ func (a *App) AuthStatus(ctx context.Context, account string, checkOnline bool) 
 			"account":                   account,
 			"authenticated":             authenticated,
 			"validated_online":          validatedOnline,
+			"requires_2fa":              !jar.SigninTrustStatus().Present, // the next sign-in, not the current session
 			"trust_token_sha256_prefix": data.TrustTokenPrefix12(),
 			"cookies": map[string]any{
 				"des_signin_trust": cookieInfo(jar.SigninTrustStatus()),
@@ -190,7 +191,8 @@ func (a *App) AccountFamily(ctx context.Context, account string) ([]services.Fam
 	return out, err
 }
 
-// withFindMy executes a Find My operation with bounded 450/421 re-authentication when pwProvider supplies a password.
+// withFindMy executes a Find My operation. Find My asks for re-authentication (450/421) within the hour;
+// the saved session_token is tried first, then the password if pwProvider supplies one.
 func (a *App) withFindMy(ctx context.Context, account string, pwProvider PasswordProvider, fn func(svc *services.FindMyService) error) error {
 	store := a.store(account)
 	return store.WithLock(lockTimeout, func() error {
@@ -213,7 +215,25 @@ func (a *App) withFindMy(ctx context.Context, account string, pwProvider Passwor
 		}
 
 		ae := apperr.As(err)
-		if ae.Code != "findmy_reauth_required" || pwProvider == nil {
+		if ae.Code != "findmy_reauth_required" {
+			return err
+		}
+		if tokenErr := client.AccountLogin(ctx); tokenErr == nil {
+			if svc, err = services.NewFindMyService(client); err == nil {
+				err = fn(svc)
+			}
+			if saveErr := store.Save(data, jar); saveErr != nil {
+				return saveErr
+			}
+			if err == nil || apperr.As(err).Code != "findmy_reauth_required" {
+				return err
+			}
+		} else if ctx.Err() != nil {
+			return tokenErr
+		} else if apperr.As(tokenErr).Retryable {
+			err = tokenErr // reported when there is no password to try
+		}
+		if pwProvider == nil {
 			return err
 		}
 		pw, hasPw, pwErr := pwProvider()
@@ -223,25 +243,45 @@ func (a *App) withFindMy(ctx context.Context, account string, pwProvider Passwor
 		if !hasPw {
 			return err
 		}
-		if oneErr := client.OneFactorLogin(ctx, "find", pw); oneErr != nil {
+		oneErr := client.OneFactorLogin(ctx, "find", pw)
+		if oneErr != nil {
 			loginRes, loginErr := client.Login(ctx, pw, auth.LoginOptions{Force: false})
 			if loginErr != nil {
-				return loginErr
+				return withOneFactorCause(loginErr, oneErr)
 			}
 			if loginRes.Requires2FA {
-				return apperr.Auth("two_factor_required", "Find My re-authentication requires 2FA", 409).
-					WithHint("run: icloud auth login --force")
+				return withOneFactorCause(apperr.Auth("two_factor_required", "Find My re-authentication requires 2FA", 409).
+					WithHint("run: icloud auth login --force"), oneErr)
 			}
 		}
 		svc, err = services.NewFindMyService(client)
 		if err != nil {
-			return err
+			return withOneFactorCause(err, oneErr)
 		}
 		if err := fn(svc); err != nil {
-			return err
+			return withOneFactorCause(err, oneErr)
+		}
+		if oneErr != nil && a.cfg.Stderr != nil {
+			fmt.Fprintf(a.cfg.Stderr, "note: Find My re-authenticated with a full SRP login; %s\n", oneFactorCause(oneErr))
 		}
 		return store.Save(data, jar)
 	})
+}
+
+// oneFactorCause gives only the code and HTTP status, not Apple's message.
+func oneFactorCause(oneErr error) string {
+	ae := apperr.As(oneErr)
+	return fmt.Sprintf("one-factor login failed first (%s, HTTP %d)", ae.Code, ae.HTTPStatus)
+}
+
+// withOneFactorCause adds why the SRP login was needed to an error that followed it.
+func withOneFactorCause(err, oneErr error) error {
+	if oneErr == nil {
+		return err
+	}
+	ae := *apperr.As(err)
+	ae.Message += "; " + oneFactorCause(oneErr)
+	return &ae
 }
 
 func (a *App) DevicesList(ctx context.Context, account string, withFamily, locate bool, pwProvider PasswordProvider) ([]services.FindMyDevice, error) {

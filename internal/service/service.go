@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"io"
 	"time"
 
 	"github.com/s8a-uk/icloud-cli/internal/apperr"
@@ -23,6 +24,7 @@ type Config struct {
 	Timeout       time.Duration
 	Endpoints     *auth.Endpoints
 	Now           func() time.Time
+	Stderr        io.Writer // optional; receives "note: ..." lines
 }
 
 // App provides shared iCloud use-cases with consistent session locking and 401/450 recovery.

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,51 +147,106 @@ func TestAuthLogin2FAAndLogoutKeepTrust(t *testing.T) {
 	}
 }
 
-func TestFindMyOneFactorReauthOn450(t *testing.T) {
+// Find My answers 450 until a step unlocks it: saved session_token, then one-factor login, then SRP.
+func TestFindMyReauthOn450(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	var fmipCalls atomic.Int32
-	var oneFactorCalls atomic.Int32
+	const cause = "one-factor login failed first (invalid_credentials, HTTP 421)"
+	for _, tc := range []struct {
+		name                 string
+		tokenUnlocks         bool
+		password             bool
+		oneFactorStatus      int
+		srpStatus            int
+		wantCode             int
+		wantToken, wantOne   int32
+		wantSRP              int32
+		wantStderr, noStderr string
+	}{
+		{name: "token without a password", tokenUnlocks: true, wantToken: 1, noStderr: "note:"},
+		{name: "token before the password", tokenUnlocks: true, password: true, wantToken: 1, noStderr: "note:"},
+		{name: "token fails, no password", wantCode: apperr.ExitAuth, wantToken: 1, wantStderr: "findmy_reauth_required"},
+		{name: "one-factor", password: true, oneFactorStatus: 200, wantToken: 1, wantOne: 1, noStderr: "note:"},
+		// SRP ends with a second token login.
+		{name: "SRP", password: true, oneFactorStatus: 421, srpStatus: 200, wantToken: 2, wantOne: 1, wantSRP: 1, wantStderr: cause},
+		{name: "SRP rejected", password: true, oneFactorStatus: 421, srpStatus: 403, wantCode: apperr.ExitAuth, wantToken: 1, wantOne: 1, wantSRP: 1, wantStderr: cause},
+		{name: "SRP needs 2FA", password: true, oneFactorStatus: 421, srpStatus: 409, wantCode: apperr.ExitAuth, wantToken: 1, wantOne: 1, wantSRP: 1, wantStderr: cause},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var unlocked, srpDone atomic.Bool
+			var token, one, srp atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/fmipservice/client/web/initClient":
+					if !unlocked.Load() {
+						w.WriteHeader(450)
+						return
+					}
+					_, _ = w.Write([]byte(`{"content":[{"id":"dev-1","name":"iPhone"}]}`))
+				case "/setup/ws/1/accountLogin":
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if body["appName"] == "find" {
+						one.Add(1)
+						if tc.oneFactorStatus != 200 {
+							w.WriteHeader(tc.oneFactorStatus)
+							return
+						}
+						unlocked.Store(true)
+					} else {
+						token.Add(1)
+						if tc.tokenUnlocks || srpDone.Load() {
+							unlocked.Store(true)
+						}
+					}
+					_, _ = w.Write([]byte(`{"dsInfo":{"dsid":"999"}}`))
+				case "/appleauth/auth/authorize/signin":
+				case "/appleauth/auth/signin/init":
+					b := make([]byte, 256)
+					b[0], b[255] = 1, 7
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"salt": base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")), "b": base64.StdEncoding.EncodeToString(b),
+						"iteration": 1000, "protocol": "s2k", "c": "c1",
+					})
+				case "/appleauth/auth/signin/complete":
+					srp.Add(1)
+					srpDone.Store(tc.srpStatus == 200)
+					w.WriteHeader(tc.srpStatus)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/fmipservice/client/web/initClient":
-			if fmipCalls.Add(1) == 1 {
-				w.WriteHeader(450)
-				return
+			stateDir := t.TempDir()
+			seedSessionWithWS(t, stateDir, "alice@example.com", now, srv.URL)
+			args := []string{"devices", "list", "--account", "alice@example.com", "--state-dir", stateDir, "--config-dir", stateDir}
+			if tc.password {
+				pwFile := filepath.Join(stateDir, "pw")
+				if err := os.WriteFile(pwFile, []byte("canary-pw\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--password-file", pwFile)
 			}
-			_, _ = w.Write([]byte(`{"content":[{"id":"dev-1","name":"iPhone"}]}`))
-		case "/setup/ws/1/accountLogin":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["appName"] != "find" {
-				t.Errorf("expected appName=find for one-factor login, got %v", body["appName"])
+			eps := &auth.Endpoints{IDMSA: srv.URL, Auth: srv.URL + "/appleauth/auth", Home: srv.URL, Setup: srv.URL + "/setup/ws/1"}
+			code, stdout, stderr := runCLI(args, app.Options{Now: func() time.Time { return now }, Endpoints: eps})
+
+			if code != tc.wantCode {
+				t.Fatalf("exit=%d, want %d (stderr=%s)", code, tc.wantCode, stderr)
 			}
-			oneFactorCalls.Add(1)
-			_, _ = w.Write([]byte(`{"dsInfo":{"dsid":"999"}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	stateDir := t.TempDir()
-	seedSessionWithWS(t, stateDir, "alice@example.com", now, srv.URL)
-	pwFile := filepath.Join(stateDir, "pw")
-	if err := os.WriteFile(pwFile, []byte("pw123\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	eps := &auth.Endpoints{IDMSA: srv.URL, Auth: srv.URL + "/appleauth/auth", Home: srv.URL, Setup: srv.URL + "/setup/ws/1"}
-	opts := app.Options{Now: func() time.Time { return now }, Endpoints: eps}
-
-	code, stdout, stderr := runCLI([]string{"devices", "list", "--password-file", pwFile, "--account", "alice@example.com", "--state-dir", stateDir, "--config-dir", stateDir}, opts)
-	if code != apperr.ExitOK {
-		t.Fatalf("expected exit 0 after one-factor reauth, got %d (stderr=%s)", code, stderr)
-	}
-	if oneFactorCalls.Load() != 1 || fmipCalls.Load() != 2 {
-		t.Fatalf("expected 1 one-factor call and 2 fmip calls, got %d / %d", oneFactorCalls.Load(), fmipCalls.Load())
-	}
-	var devs []map[string]any
-	if err := json.Unmarshal([]byte(stdout), &devs); err != nil || len(devs) != 1 || devs[0]["id"] != "dev-1" {
-		t.Fatalf("unexpected devices output: %s", stdout)
+			if token.Load() != tc.wantToken || one.Load() != tc.wantOne || srp.Load() != tc.wantSRP {
+				t.Errorf("token/one-factor/SRP calls = %d/%d/%d, want %d/%d/%d", token.Load(), one.Load(), srp.Load(), tc.wantToken, tc.wantOne, tc.wantSRP)
+			}
+			if !strings.Contains(stderr, tc.wantStderr) || (tc.noStderr != "" && strings.Contains(stderr, tc.noStderr)) || strings.Contains(stderr, "canary-pw") {
+				t.Errorf("unexpected stderr: %s", stderr)
+			}
+			var devs []map[string]any
+			if code == apperr.ExitOK {
+				if err := json.Unmarshal([]byte(stdout), &devs); err != nil || len(devs) != 1 || devs[0]["id"] != "dev-1" {
+					t.Errorf("unexpected stdout: %s", stdout)
+				}
+			} else if stdout != "" {
+				t.Errorf("stdout must stay empty on errors: %s", stdout)
+			}
+		})
 	}
 }

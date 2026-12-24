@@ -283,10 +283,14 @@ func (j *Jar) WebAuthValidateToken() string {
 }
 
 // TrustDeadline returns the earlier expiration among DES... and X-APPLE-WEBAUTH-HSA-TRUST.
-// If DES... has an explicit expiry while HSA-TRUST is a session cookie (no expiry), DES... is returned.
+// ok is false when either cookie is missing or expired: without DES... the next sign-in needs 2FA,
+// however long HSA-TRUST lasts. A cookie without an expiry (session cookie) does not limit the deadline.
 func (j *Jar) TrustDeadline() (deadline time.Time, source string, ok bool) {
 	desExp, hasDES := j.SigninTrustExpiry()
 	hsaExp, hasHSA := j.HSATrustExpiry()
+	if !j.SigninTrustStatus().Present || !j.HSATrustStatus().Present {
+		return time.Time{}, "", false
+	}
 	switch {
 	case hasDES && hasHSA:
 		if !desExp.After(hsaExp) {

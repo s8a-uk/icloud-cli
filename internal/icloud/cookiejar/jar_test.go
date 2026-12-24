@@ -37,7 +37,7 @@ func TestTrustDeadlineUsesEarlierOfDESAndHSA(t *testing.T) {
 		t.Fatalf("expected deadline %v, got %v", desExp, dl)
 	}
 
-	// ForgetSigninTrust removes DES... only; HSA-TRUST remains as fallback deadline.
+	// ForgetSigninTrust removes DES... only; HSA-TRUST alone is not a trust deadline.
 	removed := jar.ForgetSigninTrust()
 	if removed != 1 {
 		t.Fatalf("expected 1 DES cookie removed, got %d", removed)
@@ -45,9 +45,26 @@ func TestTrustDeadlineUsesEarlierOfDESAndHSA(t *testing.T) {
 	if _, ok := jar.SigninTrustExpiry(); ok {
 		t.Fatal("expected SigninTrustExpiry ok=false after ForgetSigninTrust")
 	}
-	dl2, src2, ok := jar.TrustDeadline()
-	if !ok || src2 != "hsa_trust" || !dl2.Equal(hsaExp) {
-		t.Fatalf("expected hsa_trust fallback deadline, got dl=%v src=%q ok=%v", dl2, src2, ok)
+	if dl2, src2, ok := jar.TrustDeadline(); ok {
+		t.Fatalf("expected ok=false without DES..., got dl=%v src=%q", dl2, src2)
+	}
+
+	// An expired DES... or a missing HSA-TRUST also means no deadline.
+	for name, entries := range map[string][]Entry{
+		"expired DES": {
+			{Name: "DES1", Value: "v", Domain: "idmsa.apple.com", Path: "/", Expires: now},
+			{Name: "X-APPLE-WEBAUTH-HSA-TRUST", Value: "v", Domain: "icloud.com", Path: "/", Expires: hsaExp},
+		},
+		"missing HSA-TRUST": {
+			{Name: "DES1", Value: "v", Domain: "idmsa.apple.com", Path: "/", Expires: desExp},
+		},
+	} {
+		j := New()
+		j.SetNow(func() time.Time { return now })
+		j.Load(entries)
+		if dl, src, ok := j.TrustDeadline(); ok {
+			t.Fatalf("%s: expected ok=false, got dl=%v src=%q", name, dl, src)
+		}
 	}
 
 	// Session-scoped HSA-TRUST (no expiry) + DES... with expiry -> DES... is reported.

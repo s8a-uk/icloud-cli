@@ -63,6 +63,7 @@ func NewServer(cfg ServerConfig) *Server {
 			Timeout:       cfg.Timeout,
 			Endpoints:     cfg.Endpoints,
 			Now:           cfg.Now,
+			Stderr:        cfg.Stderr,
 		}),
 	}
 }

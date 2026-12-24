@@ -523,6 +523,7 @@ type RenewResult struct {
 
 // Renew validates the session and proactively calls TrustSession when trust_deadline
 // is within opts.Within (default 14 days) or when opts.Force is true.
+// Apple may accept /2sv/trust without reissuing DES..., so an unchanged deadline is an error (trust_not_extended).
 func (c *Client) Renew(ctx context.Context, opts RenewOptions) (*RenewResult, error) {
 	if opts.Within <= 0 {
 		opts.Within = 14 * 24 * time.Hour
@@ -560,6 +561,11 @@ func (c *Client) Renew(ctx context.Context, opts RenewOptions) (*RenewResult, er
 		return res, nil
 	}
 
+	if !c.Jar.SigninTrustStatus().Present {
+		return nil, apperr.Auth("signin_trust_missing", "the DES... sign-in trust cookie is missing or expired; 2FA is required", 0).
+			WithHint("run: icloud auth login --force")
+	}
+
 	deadline, source, hasDeadline := c.Jar.TrustDeadline()
 	if !opts.Force && hasDeadline && deadline.Sub(c.now()) >= opts.Within {
 		t := deadline.UTC().Truncate(time.Second)
@@ -573,15 +579,23 @@ func (c *Client) Renew(ctx context.Context, opts RenewOptions) (*RenewResult, er
 		return nil, err
 	}
 
+	after, afterSource, ok := c.Jar.TrustDeadline()
+	if !ok || (hasDeadline && !after.After(deadline)) {
+		msg := "Apple accepted the renewal but did not extend the trust deadline"
+		if ok {
+			msg += fmt.Sprintf(" (%s, still %s)", afterSource, after.UTC().Format(time.RFC3339))
+		}
+		return nil, apperr.Auth("trust_not_extended", msg+"; 2FA is required before it expires", 0).
+			WithHint("run: icloud auth login --force")
+	}
+
 	afterPrefix := c.Data.TrustTokenPrefix12()
 	res.Action = "renewed"
 	res.TrustTokenSHA256Pref = afterPrefix
 	res.TrustTokenChanged = beforeTokenPrefix != afterPrefix
-	if ad, src, ok := c.Jar.TrustDeadline(); ok {
-		t := ad.UTC().Truncate(time.Second)
-		res.AfterTrustDeadline = &t
-		res.TrustDeadlineSource = src
-	}
+	t := after.UTC().Truncate(time.Second)
+	res.AfterTrustDeadline = &t
+	res.TrustDeadlineSource = afterSource
 	return res, nil
 }
 
